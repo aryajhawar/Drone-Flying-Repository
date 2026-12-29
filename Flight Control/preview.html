@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>AVX · Coverage preview</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f0f3f5;color:#142f3c;font:16px/1.5 system-ui,sans-serif;margin:0}
+main{max-width:990px;margin:auto;padding:clamp(14px,4vw,44px)}
+header,.row,nav{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+h1{font-size:clamp(24px,4vw,34px);letter-spacing:-.035em;margin:4px 0}
+small,time,footer{font-size:14px;color:#486070}
+#source{background:#d1ede7;color:#15574e;font-weight:650;border-radius:6px;padding:5px 10px}
+#source.demo{background:#ffebbd;color:#7c4505}
+article{display:grid;grid-template-columns:1.3fr 1fr;background:white;border-radius:18px;overflow:hidden;margin:18px 0;box-shadow:0 6px 24px #1732420d}
+figure{background:#102d3a;color:#dbedf1;margin:0;padding:18px}
+svg{width:100%;max-height:455px;display:block}
+svg text{fill:#d9ebee;text-anchor:middle;font:14px system-ui}
+figcaption{display:flex;gap:14px;flex-wrap:wrap;font-size:14px;justify-content:center}
+section{padding:clamp(16px,3vw,30px);min-width:0;font-variant-numeric:tabular-nums}
+strong,output{display:block;font-size:clamp(16px,2.3vw,19px);font-weight:630}
+hr{border:0;border-top:1px solid #dce5e9;margin:19px 0}
+nav{justify-content:flex-start;margin:6px 0 22px}
+button{border:1px solid #cddade;background:white;font:inherit;color:inherit;border-radius:7px;padding:7px 13px;cursor:pointer;min-height:42px}
+button[aria-pressed=true]{background:#165967;color:white;border-color:#165967}
+button:disabled{opacity:.38;cursor:default}
+input{width:100%;accent-color:#127570;margin:8px 0 14px;min-height:28px}
+footer{line-height:1.65}
+@media(max-width:720px){article{grid-template-columns:1fr}figure{padding:10px}svg{max-height:340px}}
+</style>
+<main>
+<header><h1>AVX / Coverage preview</h1><span id="source"></span></header>
+<time id="time"></time>
+<article>
+<figure>
+<svg viewBox="0 0 380 380" role="img" aria-label="North-up view of the preview route relative to the captured origin"></svg>
+<figcaption><span style="color:#65ead2">━ Layer path</span><span style="color:#ffcc73">● Selected</span><span>× Blocked</span></figcaption>
+</figure>
+<section>
+<small id="origin-label"></small>
+<strong id="origin"></strong>
+<small id="gps"></small>
+<hr>
+<small>Height above origin</small>
+<nav aria-label="Select altitude" id="layers"></nav>
+<div class="row">
+<button id="prev" aria-label="Previous waypoint">←</button>
+<label for="step" id="count"></label>
+<button id="next" aria-label="Next waypoint">→</button>
+</div>
+<input type="range" min="1" value="1" id="step">
+<div aria-live="polite">
+<output id="offset"></output>
+<div id="coords"></div>
+<small id="move"></small>
+</div>
+<hr>
+<small id="stats"></small>
+</section>
+</article>
+<footer>Read-only snapshot. No mission sent. Heights are relative to the preview origin. The grid represents example obstacles only. GPS error and rounded turns can exceed the available clearance. This preview excludes takeoff, landing and return.</footer>
+</main>
+<script>
+const data = /*PREVIEW_DATA*/null
+const get = id => document.getElementById(id)
+const {origin, points, spacing, blocked, demo} = data
+const coords = (a,b) => a.toFixed(7)+'°, '+b.toFixed(7)+'°'
+get('source').textContent = demo ? 'DEMO · Simulated position' : 'GPS snapshot · System '+origin.system_id
+if(demo) get('source').className='demo'
+get('time').textContent = new Date(data.captured).toLocaleString()
+get('origin-label').textContent = demo ? 'Example origin' : 'Captured origin'
+get('origin').textContent = coords(origin.latitude,origin.longitude)
+get('gps').textContent = demo ? 'No hardware connected for this example' :
+  'Fix '+origin.fix_type+' · '+(origin.satellites ?? 'Unknown')+' satellites · '+
+  (origin.accuracy_m ? 'GPS accuracy '+origin.accuracy_m.toFixed(2)+' m' : 'GPS accuracy unavailable')
+get('stats').textContent = spacing+' m spacing · '+data.distance+' m between all waypoints'
+if(data.summary){
+  document.querySelector('h1').textContent='AVX / Mission review'
+  get('stats').textContent=data.summary+' · '+data.distance+' m nominal travel'
+  document.querySelector('footer').textContent=data.notice+' '+data.filename+
+    ' · No upload or arming. Check home, relative heights, speed, fences, rally points and landing clearance. The center block is simulated. Allow for GPS error and rounded turns across the whole area.'
+}
+const levels = [...new Set(points.map(p=>p.up))]
+const buttons = levels.map(z=>{
+  const b=document.createElement('button')
+  b.textContent=z+' m'
+  b.onclick=()=>show(points.findIndex(p=>p.up===z))
+  get('layers').append(b)
+  return b
+})
+const svg=document.querySelector('svg')
+const cells=points.map(p=>[p.east,p.north]).concat(blocked)
+const east=cells.map(p=>p[0]), north=cells.map(p=>p[1])
+const minE=Math.min(...east),maxE=Math.max(...east),minN=Math.min(...north),maxN=Math.max(...north)
+const scale=320/(Math.max(maxE-minE,maxN-minN)+spacing)
+const x=e=>190+(e-(minE+maxE)/2)*scale
+const y=n=>190-(n-(minN+maxN)/2)*scale
+const xy=p=>x(p.east)+','+y(p.north)
+function mark(tag,attrs,label=''){
+  const el=document.createElementNS('http://www.w3.org/2000/svg',tag)
+  for(const [k,v] of Object.entries(attrs))el.setAttribute(k,v)
+  el.textContent=label
+  svg.append(el)
+}
+let index=0
+function show(i){
+  index=i
+  const p=points[i], prev=points[i-1], layer=points.filter(v=>v.up===p.up)
+  const start=points.indexOf(layer[0])
+  buttons.forEach((b,j)=>b.setAttribute('aria-pressed',levels[j]===p.up))
+  get('step').value=i+1
+  get('count').textContent='Point '+(i+1)+' / '+points.length
+  get('prev').disabled=i===0
+  get('next').disabled=i===points.length-1
+  const offsets=[]
+  if(p.east)offsets.push(Math.abs(p.east)+' m '+(p.east<0?'west':'east'))
+  if(p.north)offsets.push(Math.abs(p.north)+' m '+(p.north>0?'north':'south'))
+  get('offset').textContent=offsets.join(' · ') || 'Above origin'
+  get('coords').textContent=coords(p.lat,p.lon)
+  get('move').textContent=!i?'First sampling point':i===points.length-1?'Final sampling point':
+    prev.up!==p.up?'Vertical climb from '+prev.up+' m':'Layer '+(levels.indexOf(p.up)+1)+' of '+levels.length
+  if(p.phase)get('move').textContent='Mission item '+p.item+' · '+p.phase+
+    (i===0?' after takeoff':i===points.length-1?' before landing':'')
+  svg.replaceChildren()
+  mark('text',{x:190,y:19},'N ↑')
+  mark('text',{x:364,y:195},'E')
+  const size=scale*spacing
+  for(const e of new Set(east))for(const n of new Set(north)){
+    const closed=blocked.some(([a,b])=>a===e&&b===n)
+    mark('rect',{x:x(e)-size/2+1,y:y(n)-size/2+1,width:size-2,height:size-2,rx:5,fill:closed?'#553d38':'#193b48'})
+    if(closed)mark('text',{x:x(e),y:y(n)+5},'×')
+  }
+  function line(route,color,width){
+    mark('polyline',{points:route.map(xy).join(' '),fill:'none',stroke:color,'stroke-width':width,'stroke-linejoin':'round'})
+  }
+  line(layer,'#65ead2',2)
+  if(i>start)line(points.slice(start,i+1),'#65ead2',5)
+  layer.forEach(v=>mark('circle',{cx:x(v.east),cy:y(v.north),r:5,fill:'#65ead2'}))
+  mark('text',{x:x(0),y:y(0)-23},'Origin')
+  if(i>start){
+    const a=x(prev.east),b=y(prev.north),dx=x(p.east)-a,dy=y(p.north)-b
+    mark('path',{d:'M-6 -8L7 0L-6 8Z',fill:'#ffcc73',transform:'translate('+(a+dx/2)+' '+(b+dy/2)+') rotate('+Math.atan2(dy,dx)*180/Math.PI+')'})
+  }
+  mark('circle',{cx:x(p.east),cy:y(p.north),r:10,fill:'#ffcc73',stroke:'#102d3a','stroke-width':3})
+}
+get('step').max=points.length
+get('step').oninput=e=>show(Number(e.target.value)-1)
+get('prev').onclick=()=>show(index-1)
+get('next').onclick=()=>show(index+1)
+show(0)
+</script>
+</html>
